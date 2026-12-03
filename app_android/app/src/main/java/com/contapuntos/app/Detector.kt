@@ -1,6 +1,5 @@
 package com.contapuntos.app
 
-import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
@@ -10,12 +9,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
-import android.util.Half
 import java.io.Closeable
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import java.nio.ShortBuffer
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -35,65 +30,46 @@ data class Punto(val x: Float, val y: Float, val indice: Int, val conf: Float = 
 /**
  * Lo mismo que detector.py en la PC: achica la foto a un cuadrado (rellenando con gris),
  * corre el modelo y después se descartan los duplicados con filtrar().
- * Reutiliza los buffers entre cuadros para evitar pausas de memoria en el modo en vivo,
- * y soporta automáticamente modelos ONNX tanto en FP32 como en FP16.
+ * Reutiliza los buffers entre cuadros para evitar pausas de memoria en el modo en vivo.
  */
 class Detector(contexto: Context) : Closeable {
     private val env = OrtEnvironment.getEnvironment()
     private val sesion: OrtSession
     private val entrada: String
-    private val esFp16: Boolean
 
     // tamaño con el que se exportó el modelo (960 hoy); se lee del modelo para no tener que tocar la app
     private val lado: Int
 
-    // buffers reutilizables (ahorran ~22 MB de asignaciones por cuadro en cámara en vivo)
+    // buffers reutilizables (ahorran asignaciones repetidas por cuadro en cámara en vivo)
     private val lienzo: Bitmap
     private val canvas: Canvas
     private val pintura = Paint(Paint.FILTER_BITMAP_FLAG)
     private val rectDestino = Rect()
     private val area: Int
     private val pix: IntArray
-    private val floats: FloatArray?
-    private val bufFloat: FloatBuffer?
-    private val shorts: ShortArray?
-    private val bufShort: ShortBuffer?
+    private val buf: FloatBuffer
+    private val floats: FloatArray
     private val formaEntrada: LongArray
 
     init {
         val hilos = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        // CPUExecutionProvider estándar en FP32 (evita bugs de FP16/XNNPACK con YOLO11 en ARM64)
         val opciones = OrtSession.SessionOptions().apply {
             setIntraOpNumThreads(hilos)
-            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            // intenta usar XNNPACK si está disponible en esta build de ONNX Runtime
-            runCatching { addXnnpack(mapOf("intra_op_num_threads" to hilos.toString())) }
         }
         sesion = env.createSession(
             contexto.assets.open("detector_puntos.onnx").use { it.readBytes() },
             opciones,
         )
         entrada = sesion.inputNames.first()
-        val infoEntrada = sesion.inputInfo[entrada]!!.info as TensorInfo
-        lado = infoEntrada.shape[2].toInt()
-        esFp16 = infoEntrada.type == OnnxJavaType.FLOAT16
-
+        lado = (sesion.inputInfo[entrada]!!.info as TensorInfo).shape[2].toInt()
         lienzo = Bitmap.createBitmap(lado, lado, Bitmap.Config.ARGB_8888)
         canvas = Canvas(lienzo)
         area = lado * lado
         pix = IntArray(area)
+        buf = FloatBuffer.allocate(3 * area)
+        floats = buf.array()
         formaEntrada = longArrayOf(1, 3, lado.toLong(), lado.toLong())
-
-        if (esFp16) {
-            floats = null
-            bufFloat = null
-            shorts = ShortArray(3 * area)
-            bufShort = ByteBuffer.allocateDirect(3 * area * 2).order(ByteOrder.nativeOrder()).asShortBuffer()
-        } else {
-            floats = FloatArray(3 * area)
-            bufFloat = ByteBuffer.allocateDirect(3 * area * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
-            shorts = null
-            bufShort = null
-        }
     }
 
     /** Corre el modelo una sola vez. Devuelve todo lo que supera CONF_MIN, de mayor a menor confianza;
@@ -114,70 +90,34 @@ class Detector(contexto: Context) : Closeable {
 
         lienzo.getPixels(pix, 0, lado, 0, 0, lado, lado)
         val a2 = 2 * area
-        val lista = ArrayList<Candidato>()
+        val inv255 = 1f / 255f
+        for (i in 0 until area) {
+            val p = pix[i]
+            floats[i] = ((p shr 16) and 255) * inv255
+            floats[area + i] = ((p shr 8) and 255) * inv255
+            floats[a2 + i] = (p and 255) * inv255
+        }
+        buf.rewind()
 
-        if (esFp16) {
-            val sh = shorts!!
-            val bs = bufShort!!
-            for (i in 0 until area) {
-                val p = pix[i]
-                sh[i] = TABLA_FP16[(p shr 16) and 255]
-                sh[area + i] = TABLA_FP16[(p shr 8) and 255]
-                sh[a2 + i] = TABLA_FP16[p and 255]
-            }
-            bs.clear()
-            bs.put(sh)
-            bs.flip()
-
-            val salida = OnnxTensor.createTensor(env, bs, formaEntrada, OnnxJavaType.FLOAT16).use { t ->
-                sesion.run(mapOf(entrada to t)).use { res ->
-                    val sb = (res[0] as OnnxTensor).shortBuffer
-                    ShortArray(sb.remaining()).also { sb.get(it) }
-                }
-            }
-            // salida [1, 5, n] en FP16: solo convertimos las cajas que superan CONF_MIN
-            val n = salida.size / 5
-            for (i in 0 until n) {
-                val s = Half.toFloat(salida[4 * n + i])
-                if (s < CONF_MIN) continue
-                val cx = (Half.toFloat(salida[i]) - px) / r
-                val cy = (Half.toFloat(salida[n + i]) - py) / r
-                val bw = Half.toFloat(salida[2 * n + i]) / r
-                val bh = Half.toFloat(salida[3 * n + i]) / r
-                lista += Candidato(cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2, s)
-            }
-        } else {
-            val fl = floats!!
-            val bf = bufFloat!!
-            val inv255 = 1f / 255f
-            for (i in 0 until area) {
-                val p = pix[i]
-                fl[i] = ((p shr 16) and 255) * inv255
-                fl[area + i] = ((p shr 8) and 255) * inv255
-                fl[a2 + i] = (p and 255) * inv255
-            }
-            bf.clear()
-            bf.put(fl)
-            bf.flip()
-
-            val salida = OnnxTensor.createTensor(env, bf, formaEntrada).use { t ->
-                sesion.run(mapOf(entrada to t)).use { res ->
-                    val fb = (res[0] as OnnxTensor).floatBuffer
-                    FloatArray(fb.remaining()).also { fb.get(it) }
-                }
-            }
-            val n = salida.size / 5
-            for (i in 0 until n) {
-                val s = salida[4 * n + i]
-                if (s < CONF_MIN) continue
-                val cx = (salida[i] - px) / r
-                val cy = (salida[n + i] - py) / r
-                val bw = salida[2 * n + i] / r
-                val bh = salida[3 * n + i] / r
-                lista += Candidato(cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2, s)
+        val salida = OnnxTensor.createTensor(env, buf, formaEntrada).use { t ->
+            sesion.run(mapOf(entrada to t)).use { res ->
+                val fb = (res[0] as OnnxTensor).floatBuffer
+                FloatArray(fb.remaining()).also { fb.get(it) }
             }
         }
 
+        // salida [1, 5, n]: centro x, centro y, ancho, alto, confianza (en el cuadrado de entrada)
+        val n = salida.size / 5
+        val lista = ArrayList<Candidato>()
+        for (i in 0 until n) {
+            val s = salida[4 * n + i]
+            if (!s.isFinite() || s < CONF_MIN) continue
+            val cx = (salida[i] - px) / r
+            val cy = (salida[n + i] - py) / r
+            val bw = salida[2 * n + i] / r
+            val bh = salida[3 * n + i] / r
+            lista += Candidato(cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2, s)
+        }
         lista.sortByDescending { it.conf }
         return lista
     }
@@ -190,9 +130,6 @@ class Detector(contexto: Context) : Closeable {
     companion object {
         const val CONF_MIN = 0.1f
         const val UMBRAL_DUDOSO = 0.5f
-
-        // Tabla de conversión 0..255 -> FP16 (evita divisiones y conversiones por cada píxel)
-        private val TABLA_FP16 = ShortArray(256) { Half.toHalf(it / 255f) }
 
         @Volatile
         private var instancia: Detector? = null

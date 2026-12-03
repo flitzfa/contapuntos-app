@@ -143,8 +143,8 @@ necesita internet: el modelo va adentro de la app y cuenta en el mismo celu.
   el Java que sirve; con Java 25 Gradle todavía no anda.
 - Lo arma con el modelo que esté en `modelos/detector_puntos.pt`: si reentrenás, volvé a
   correr el script y sale la app nueva. Para forzar la reexportación del ONNX aunque el `.pt`
-  no haya cambiado: `python 5_crear_apk.py --forzar-onnx` (exporta en FP16 por defecto si hay
-  GPU CUDA, lo que achica el modelo a la mitad y acelera el modo en vivo; `--fp32` fuerza FP32).
+  no haya cambiado: `python 5_crear_apk.py --forzar-onnx` (exporta en FP32 para máxima
+  compatibilidad en celulares ARM64).
 - El código de la app está en `app_android/` (Kotlin + Jetpack Compose). El modelo se pasa a
   `modelos/detector_puntos.onnx` y se copia adentro al armarla.
 

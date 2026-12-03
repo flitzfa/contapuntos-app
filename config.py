@@ -51,5 +51,5 @@ SOLAPAMIENTO = 0.4           # si dos detecciones se pisan más que esto, cuenta
 # CONFIANZA 0.35 y SOLAPAMIENTO 0.4 salieron de probar 0.2-0.5 y 0.3-0.5 midiendo el error de conteo
 # en fotos de los 3 datasets (cada dataset pesa igual).
 
-# Exportación ONNX para Android: FP16 pesa la mitad (5.5 vs 10.9 MB) y corre ~30% más rápido en CPU con la misma precisión
-ONNX_FP16 = True
+# Exportación ONNX para Android: mantener FP32 (en ARM64 Android, FP16/XNNPACK corrompe las salidas de YOLO11)
+ONNX_FP16 = False
