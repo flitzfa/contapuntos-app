@@ -58,10 +58,9 @@ planos con manos). Con los recortes quedan 947 fotos para entrenar y 145 para va
 `roobot/knit-stitches` se sacó porque etiqueta las "V" de la tela ya tejida, no los
 puntos en la aguja, y hacía contar de más.
 
-Al unificar, además se agrega a entrenamiento un **recorte ampliado** de cada foto
-(un pedazo de aguja con pocos puntos grandes, como un primer plano). Se controla con
-`RECORTES_ZOOM_POR_IMAGEN` en `config.py` (0 = no agregar). Con eso el error contando
-bajó a la mitad.
+Al unificar, además se agregan a entrenamiento:
+- un **recorte ampliado** de cada foto (un pedazo de aguja con pocos puntos grandes, como un primer plano), controlado con `RECORTES_ZOOM_POR_IMAGEN` en `config.py` (0 = no agregar).
+- una **rotación exacta de 90° o 270°** de cada foto (para contar bien con la aguja vertical sin deformar las cajas), controlada con `ROTACIONES_90_POR_IMAGEN` en `config.py` (0 = no agregar).
 
 ## Paso 2: entrenar
 
@@ -110,9 +109,16 @@ Con primeros planos muy cerca, la aguja parada o tejidos en varias agujas todav�
 En `fotos_prueba/` hay fotos libres de internet para probar (fuentes y licencias en
 `fotos_prueba/FUENTES.md`; son solo para probar, no para entrenar algo que se publique).
 
-**Consejo para probar en serio:** juntá fotos donde sepas el número real
-(por ejemplo, contándolas una vez a mano) y anotá cuánto le erra el detector.
-Así sabés si los cambios mejoran o empeoran.
+**Medir la precisión con números reales:** usá `evaluar.py` para ver el error promedio (MAE), % de aciertos exactos y tiempo por foto sobre validación (y con `--rotadas` para probar aguja parada):
+
+```
+python evaluar.py --rotadas
+python evaluar.py --modelo modelos/detector_puntos.onnx
+python evaluar.py --barrido
+python evaluar.py --csv fotos_prueba/conteos.csv
+```
+
+El CSV opcional solo necesita dos columnas: `archivo,puntos`. Así sabés con certeza si un cambio mejora o empeora el detector.
 
 ## Paso 4: pasar a Android (más adelante)
 
@@ -136,17 +142,21 @@ necesita internet: el modelo va adentro de la app y cuenta en el mismo celu.
 - Necesita Java 17 a 24 y el SDK de Android (vienen con Android Studio). El script busca solo
   el Java que sirve; con Java 25 Gradle todavía no anda.
 - Lo arma con el modelo que esté en `modelos/detector_puntos.pt`: si reentrenás, volvé a
-  correr el script y sale la app nueva.
+  correr el script y sale la app nueva. Para forzar la reexportación del ONNX aunque el `.pt`
+  no haya cambiado: `python 5_crear_apk.py --forzar-onnx` (exporta en FP16 por defecto si hay
+  GPU CUDA, lo que achica el modelo a la mitad y acelera el modo en vivo; `--fp32` fuerza FP32).
 - El código de la app está en `app_android/` (Kotlin + Jetpack Compose). El modelo se pasa a
   `modelos/detector_puntos.onnx` y se copia adentro al armarla.
 
 En la app: **Contar en vivo** abre la cámara y va marcando los puntos y el total mientras se
-apunta a la aguja (se actualiza cada vez que termina de contar una imagen; cuánto tarda depende
-del celu). **Congelar** se queda con lo que se ve y pasa a la pantalla de revisión. También
-están **Sacar foto** y **Galería**. En la revisión muestra el total con un puntito numerado
-sobre cada punto. Se puede tocar un puntito para sacarlo, tocar donde falta uno para sumarlo,
-pellizcar para acercar (doble toque vuelve) y mover la sensibilidad, igual que en la página
-del paso 3. La primera vez pide permiso para usar la cámara.
+apunta a la aguja (mantiene la pantalla encendida, permite **tocar para enfocar**, encender la
+**linterna** y estabiliza el número antes de **Congelar**). También están **Sacar foto** y
+**Galería**, y funciona tanto en vertical como en horizontal (ideal para agujas largas). En la
+revisión muestra el total (con desglose por aguja si detecta más de una), marca en **amarillo**
+los puntos dudosos y numera siguiendo la aguja (incluso en agujas curvas o circulares). Se puede
+tocar un puntito para sacarlo, tocar donde falta uno para sumarlo, **Deshacer / Restablecer**,
+pellizcar para acercar (doble toque vuelve) y mover la sensibilidad. La primera vez pide permiso
+para usar la cámara.
 
 Para probarla en la PC sin celular: `app_android\gradlew assembleDebug -Pabis=x86_64`
 arma una versión para el emulador de Android Studio.

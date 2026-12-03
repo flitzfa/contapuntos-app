@@ -79,8 +79,13 @@ def agregar_recortes(carpeta_train, por_imagen, semilla=1):
     import cv2
 
     rnd = random.Random(semilla)
+    lado_objetivo = config.TAMANIO_IMAGEN
     nuevos = 0
-    for img in sorted((carpeta_train / "images").iterdir()):
+    originales = [
+        img for img in sorted((carpeta_train / "images").iterdir())
+        if "__zoom" not in img.stem and "__rot" not in img.stem
+    ]
+    for img in originales:
         bgr = cv2.imread(str(img))
         if bgr is None:
             continue
@@ -95,7 +100,7 @@ def agregar_recortes(carpeta_train, por_imagen, semilla=1):
                 break
             f = rnd.uniform(0.15, 0.45)  # ventana chica = aumento de 2x a 6x
             cw, ch = int(w * f), int(h * f * rnd.uniform(0.75, 1.33))
-            if ch >= h or cw >= w:
+            if ch >= h or cw >= w or cw < 16 or ch < 16:
                 continue
             x0, y0 = rnd.randint(0, w - cw), rnd.randint(0, h - ch)
             x1, y1 = x0 + cw, y0 + ch
@@ -103,8 +108,8 @@ def agregar_recortes(carpeta_train, por_imagen, semilla=1):
             fuera = sum(1 for a, b, c, d in cajas if c <= x0 or a >= x1 or d <= y0 or b >= y1)
             if len(dentro) + fuera != len(cajas) or len(dentro) < 2:
                 continue
-            esc = 640 / max(cw, ch)
-            recorte = cv2.resize(bgr[y0:y1, x0:x1], (int(cw * esc), int(ch * esc)), interpolation=cv2.INTER_CUBIC)
+            esc = lado_objetivo / max(cw, ch)
+            recorte = cv2.resize(bgr[y0:y1, x0:x1], (max(1, int(cw * esc)), max(1, int(ch * esc))), interpolation=cv2.INTER_CUBIC)
             nombre = f"{img.stem}__zoom{hechos}"
             cv2.imwrite(str(carpeta_train / "images" / (nombre + ".jpg")), recorte, [cv2.IMWRITE_JPEG_QUALITY, 92])
             (carpeta_train / "labels" / (nombre + ".txt")).write_text("\n".join(
@@ -112,6 +117,45 @@ def agregar_recortes(carpeta_train, por_imagen, semilla=1):
                 for a, b, c, d in dentro))
             hechos += 1
         nuevos += hechos
+    return nuevos
+
+
+def agregar_rotaciones_90(carpeta_train, por_imagen, semilla=2):
+    """Agrega copias rotadas exactamente 90° o 270° de cada foto original de entrenamiento.
+    Mantiene las cajas YOLO exactas sin agrandarlas y enseña al modelo agujas verticales."""
+    import cv2
+
+    rnd = random.Random(semilla)
+    nuevos = 0
+    originales = [
+        img for img in sorted((carpeta_train / "images").iterdir())
+        if "__zoom" not in img.stem and "__rot" not in img.stem
+    ]
+    for img in originales:
+        bgr = cv2.imread(str(img))
+        if bgr is None:
+            continue
+        lbl_path = carpeta_train / "labels" / (img.stem + ".txt")
+        cajas = [
+            tuple(float(x) for x in linea.split()[1:5])
+            for linea in lbl_path.read_text().splitlines()
+            if len(linea.split()) >= 5
+        ]
+        if not cajas:
+            continue
+        angulos = [90, 270]
+        rnd.shuffle(angulos)
+        for ang in angulos[: min(por_imagen, 2)]:
+            if ang == 90:
+                rot = cv2.rotate(bgr, cv2.ROTATE_90_CLOCKWISE)
+                lineas = [f"0 {1.0 - cy:.6f} {cx:.6f} {bh:.6f} {bw:.6f}" for cx, cy, bw, bh in cajas]
+            else:
+                rot = cv2.rotate(bgr, cv2.ROTATE_90_COUNTERCLOCKWISE)
+                lineas = [f"0 {cy:.6f} {1.0 - cx:.6f} {bh:.6f} {bw:.6f}" for cx, cy, bw, bh in cajas]
+            nombre = f"{img.stem}__rot{ang}"
+            cv2.imwrite(str(carpeta_train / "images" / (nombre + ".jpg")), rot, [cv2.IMWRITE_JPEG_QUALITY, 92])
+            (carpeta_train / "labels" / (nombre + ".txt")).write_text("\n".join(lineas))
+            nuevos += 1
     return nuevos
 
 
@@ -149,16 +193,15 @@ def unificar():
             continue
 
         tuvo_valid = False
+        agregadas_train = 0
         for split_origen in ("train", "valid", "test"):
             dir_img = carpeta / split_origen / "images"
             dir_lbl = carpeta / split_origen / "labels"
             if not dir_img.exists():
                 continue
             split_destino = "train" if split_origen == "train" else "valid"
-            if split_destino == "valid":
-                tuvo_valid = True
 
-            for img in dir_img.iterdir():
+            for img in sorted(dir_img.iterdir()):
                 if img.suffix.lower() not in EXT_IMAGEN:
                     continue
                 lbl = dir_lbl / (img.stem + ".txt")
@@ -177,27 +220,42 @@ def unificar():
                 shutil.copy2(img, salida / split_destino / "images" / (nombre + img.suffix))
                 (salida / split_destino / "labels" / (nombre + ".txt")).write_text("\n".join(lineas))
                 total[split_destino] += 1
+                if split_destino == "valid":
+                    tuvo_valid = True
+                else:
+                    agregadas_train += 1
 
-        if not tuvo_valid:
+        if not tuvo_valid and agregadas_train > 1:
             sin_valid.append(carpeta.name)
 
-    # Si quedó sin imágenes de validación, separo un 15% de train
-    if total["valid"] == 0 and total["train"] > 0:
-        imagenes = sorted((salida / "train" / "images").iterdir())
-        random.seed(42)
-        random.shuffle(imagenes)
-        for img in imagenes[: max(1, len(imagenes) * 15 // 100)]:
+    # Si algún dataset no trajo fotos de validación, le separamos un 15% de su train (antes de aumentos, sin fuga)
+    rnd_split = random.Random(42)
+    for prefijo in sin_valid:
+        imagenes = sorted(
+            img for img in (salida / "train" / "images").iterdir()
+            if img.name.startswith(prefijo + "__")
+        )
+        rnd_split.shuffle(imagenes)
+        n_val = max(1, len(imagenes) * 15 // 100)
+        for img in imagenes[:n_val]:
             lbl = salida / "train" / "labels" / (img.stem + ".txt")
             shutil.move(str(img), salida / "valid" / "images" / img.name)
             shutil.move(str(lbl), salida / "valid" / "labels" / lbl.name)
             total["train"] -= 1
             total["valid"] += 1
+        print(f"\nSeparé {n_val} imágenes de {prefijo} para validación (no traía split valid).")
 
     # recortes ampliados solo en train (después de separar valid, para no mezclar)
     if config.RECORTES_ZOOM_POR_IMAGEN > 0:
         nuevos = agregar_recortes(salida / "train", config.RECORTES_ZOOM_POR_IMAGEN)
         total["train"] += nuevos
         print(f"\nAgregué {nuevos} recortes ampliados (tipo primer plano) al entrenamiento.")
+
+    # rotaciones exactas 90°/270° solo en train (para agujas verticales)
+    if config.ROTACIONES_90_POR_IMAGEN > 0:
+        nuevas_rot = agregar_rotaciones_90(salida / "train", config.ROTACIONES_90_POR_IMAGEN)
+        total["train"] += nuevas_rot
+        print(f"Agregué {nuevas_rot} rotaciones exactas (90°/270°) al entrenamiento.")
 
     (salida / "data.yaml").write_text(
         yaml.safe_dump(

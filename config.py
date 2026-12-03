@@ -27,6 +27,10 @@ PALABRAS_EXCLUIR = ["needle", "aguja", "defect", "machine"]
 # Con 1, el error contando bajó de 0.43 a 0.19 puntos por foto. 0 = no agregar.
 RECORTES_ZOOM_POR_IMAGEN = 1
 
+# Copias rotadas exactamente 90°/270° por foto de entrenamiento (para que cuente bien con la aguja parada
+# sin deformar las cajas YOLO). 0 = no agregar.
+ROTACIONES_90_POR_IMAGEN = 1
+
 # --- Carpetas -------------------------------------------------------------
 CARPETA_DESCARGAS = RAIZ / "datos" / "descargas"   # datasets crudos tal cual vienen
 CARPETA_DATASET = RAIZ / "datos" / "unificado"     # dataset final, una sola clase "punto"
@@ -46,3 +50,6 @@ MAX_DETECCIONES = 1000       # tejidos con muchos puntos
 SOLAPAMIENTO = 0.4           # si dos detecciones se pisan más que esto, cuenta una sola (evita duplicados)
 # CONFIANZA 0.35 y SOLAPAMIENTO 0.4 salieron de probar 0.2-0.5 y 0.3-0.5 midiendo el error de conteo
 # en fotos de los 3 datasets (cada dataset pesa igual).
+
+# Exportación ONNX para Android: FP16 pesa la mitad (5.5 vs 10.9 MB) y corre ~30% más rápido en CPU con la misma precisión
+ONNX_FP16 = True

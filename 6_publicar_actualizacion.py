@@ -4,9 +4,8 @@ Paso 6: publica una versión nueva de Contapuntos para que la app se actualice s
 Uso:
     python 6_publicar_actualizacion.py "Qué cambió en esta versión"
 
-Sube el número de versión, arma la app (como el paso 5), la publica en GitHub
-(github.com/flitzfa/contapuntos-app, sección Releases), guarda la versión en Git y sube el código
-al mismo repositorio.
+Sube el número de versión, arma la app (como el paso 5), guarda la versión en Git,
+sube el código y el tag a GitHub (github.com/flitzfa/contapuntos-app) y crea el Release.
 La próxima vez que se abra la app en el celu, ofrece actualizarse.
 
 Requiere:
@@ -49,37 +48,49 @@ def main():
     original = GRADLE.read_text(encoding="utf-8")
     codigo = int(re.search(r"versionCode = (\d+)", original).group(1)) + 1
     nombre = f"0.{codigo}"
+    tag = f"v{nombre}"
     nuevo = re.sub(r"versionCode = \d+", f"versionCode = {codigo}", original)
     GRADLE.write_text(re.sub(r'versionName = "[^"]*"', f'versionName = "{nombre}"', nuevo), encoding="utf-8")
 
+    commit_creado = False
+    tag_creado = False
     try:
         crear_apk.main()
-        tag = f"v{nombre}"
-        carpeta = Path(tempfile.mkdtemp(prefix="contapuntos-"))
-        apk = carpeta / "contapuntos.apk"
-        shutil.copy2(crear_apk.APK, apk)
-        version = carpeta / "version.json"
-        version.write_text(json.dumps({
-            "versionCode": codigo,
-            "versionName": nombre,
-            "notes": notas,
-            "apkUrl": f"https://github.com/{REPO}/releases/download/{tag}/contapuntos.apk",
-        }, ensure_ascii=False, indent=2), encoding="utf-8")
-        r = subprocess.run(["gh", "release", "create", tag, str(apk), str(version), "--repo", REPO,
-                            "--title", f"Versión {nombre}", "--notes", notas, "--latest"])
-        if r.returncode != 0:
-            sys.exit("La app se armó pero falló la subida a GitHub. No se publicó nada.")
+
+        # guardamos commit y tag primero para evitar force-push de tags después
+        git("commit", "-m", f"Versión {nombre}: {notas}", "--", str(GRADLE.relative_to(config.RAIZ)))
+        commit_creado = True
+        git("tag", tag)
+        tag_creado = True
+
+        subido = subprocess.run(["git", "push", "origin", "main", tag], cwd=config.RAIZ).returncode == 0
+        if not subido:
+            sys.exit("Falló la subida a GitHub (git push). Se revirtió la versión local.")
+
+        with tempfile.TemporaryDirectory(prefix="contapuntos-") as tmp:
+            carpeta = Path(tmp)
+            apk = carpeta / "contapuntos.apk"
+            shutil.copy2(crear_apk.APK, apk)
+            version = carpeta / "version.json"
+            version.write_text(json.dumps({
+                "versionCode": codigo,
+                "versionName": nombre,
+                "notes": notas,
+                "apkUrl": f"https://github.com/{REPO}/releases/download/{tag}/contapuntos.apk",
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+            r = subprocess.run(["gh", "release", "create", tag, str(apk), str(version), "--repo", REPO,
+                                "--title", f"Versión {nombre}", "--notes", notas, "--latest"])
+            if r.returncode != 0:
+                sys.exit(f"El código se subió, pero falló la creación del Release {tag} en GitHub.")
     except BaseException:
-        GRADLE.write_text(original, encoding="utf-8")  # el número de versión vuelve a como estaba
+        if not commit_creado:
+            GRADLE.write_text(original, encoding="utf-8")
+        elif not subido if "subido" in locals() else True:
+            if tag_creado:
+                subprocess.run(["git", "tag", "-d", tag], cwd=config.RAIZ, capture_output=True)
+            subprocess.run(["git", "reset", "--hard", "HEAD~1"], cwd=config.RAIZ, capture_output=True)
         raise
 
-    git("commit", "-m", f"Versión {nombre}: {notas}", "--", str(GRADLE.relative_to(config.RAIZ)))
-    git("tag", tag)
-    # el código queda en el mismo repo; gh creó el tag sobre lo último subido, se lo mueve a esta versión
-    subido = subprocess.run(["git", "push", "origin", "main"], cwd=config.RAIZ).returncode == 0
-    subido = subido and subprocess.run(["git", "push", "-f", "origin", f"refs/tags/{tag}"], cwd=config.RAIZ).returncode == 0
-    if not subido:
-        print(f"Ojo: la versión se publicó, pero el código no se subió a GitHub. Corré: git push origin main y git push -f origin {tag}")
     print(f"\nListo: versión {nombre} publicada. La app la va a ofrecer la próxima vez que se abra.")
 
 

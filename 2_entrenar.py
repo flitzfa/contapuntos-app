@@ -38,8 +38,8 @@ def main():
         name="entrenamiento",
         exist_ok=True,
         max_det=config.MAX_DETECCIONES,
-        # aumentos de datos pensados para fotos de celu de tejidos
-        degrees=10, fliplr=0.5, flipud=0.0, hsv_h=0.05, hsv_s=0.6, hsv_v=0.4,
+        # aumentos de datos pensados para fotos de celu de tejidos (incluye aguja vertical vía rotaciones 90° + flipud)
+        degrees=15, fliplr=0.5, flipud=0.5, hsv_h=0.05, hsv_s=0.6, hsv_v=0.4,
         workers=0,  # evita problemas en Windows
     )
 
@@ -47,7 +47,7 @@ def main():
     if mejor.exists():
         shutil.copy2(mejor, config.MODELO_FINAL)
         print(f"\nModelo listo en: {config.MODELO_FINAL}")
-        print("Ahora probalo con: python 3_probar.py")
+        print("Ahora probalo con: python 3_probar.py  o medilo con: python evaluar.py")
     else:
         print("No se generó best.pt, revisá los mensajes de arriba.")
     return resultado

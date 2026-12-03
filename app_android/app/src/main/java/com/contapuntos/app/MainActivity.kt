@@ -8,8 +8,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 
 class MainActivity : ComponentActivity() {
-    // el modelo se carga una sola vez, la primera vez que se usa
-    private val detector = lazy { Detector(applicationContext) }
+    // reutiliza el modelo entre rotaciones (se carga una sola vez)
+    private val detector = lazy { Detector.obtener(applicationContext) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
